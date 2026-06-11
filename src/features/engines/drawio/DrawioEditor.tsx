@@ -1,0 +1,410 @@
+import { useCallback, useImperativeHandle, useRef, useState, forwardRef, useEffect } from 'react'
+import { DrawIoEmbed } from 'react-drawio'
+import type { DrawIoEmbedRef, EventExport, EventSave, EventAutoSave } from 'react-drawio'
+import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/Button'
+import Editor from '@monaco-editor/react'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/Tooltip'
+import { X, Copy, Check, Play, Undo2 } from 'lucide-react'
+
+type ExportFormat = 'svg' | 'png'
+
+interface DrawioEditorProps {
+  data: string // XML string
+  onChange?: (data: string) => void
+  onExport?: (data: EventExport) => void
+  onSave?: (data: EventSave) => void
+  className?: string
+  darkMode?: boolean
+  ui?: 'min' | 'sketch'
+}
+
+export interface DrawioEditorRef {
+  load: (xml: string) => void
+  exportDiagram: (format?: 'xmlsvg' | 'png' | 'svg') => void
+  exportAsSvg: () => void
+  exportAsPng: () => void
+  exportAsSource: () => void
+  showSourceCode: () => void
+  hideSourceCode: () => void
+  toggleSourceCode: () => void
+  getThumbnail: () => Promise<string>
+}
+
+const DRAWIO_BASE_URL = import.meta.env.VITE_DRAWIO_BASE_URL || 'https://embed.diagrams.net'
+
+export const DrawioEditor = forwardRef<DrawioEditorRef, DrawioEditorProps>(
+  function DrawioEditor({ data, onChange, onExport, className, ui = 'min' }, ref) {
+    const drawioRef = useRef<DrawIoEmbedRef | null>(null)
+    const [isReady, setIsReady] = useState(false)
+    const [showCodePanel, setShowCodePanel] = useState(false)
+    const [copied, setCopied] = useState(false)
+    const [editedCode, setEditedCode] = useState(data)
+    const [hasChanges, setHasChanges] = useState(false)
+
+    // 使用 ref 来跟踪导出请求，避免状态更新的时序问题
+    const saveResolverRef = useRef<{
+      resolver: ((data: string) => void) | null
+      format: ExportFormat | null
+    }>({ resolver: null, format: null })
+
+    // 用于获取缩略图的 resolver
+    const thumbnailResolverRef = useRef<((data: string) => void) | null>(null)
+
+    // Sync editedCode when data prop changes
+    useEffect(() => {
+      setEditedCode(data)
+      setHasChanges(false)
+    }, [data])
+
+    // Handle export event - 处理导出回调
+    const handleExportCallback = useCallback((exportData: EventExport) => {
+      // 如果有待处理的缩略图请求，优先处理
+      if (thumbnailResolverRef.current) {
+        thumbnailResolverRef.current(exportData.data)
+        thumbnailResolverRef.current = null
+        return
+      }
+
+      // 如果有待处理的文件保存请求，优先处理
+      if (saveResolverRef.current.resolver) {
+        const format = saveResolverRef.current.format
+        saveResolverRef.current.resolver(exportData.data)
+        saveResolverRef.current = { resolver: null, format: null }
+
+        // 对于 png/svg 格式，处理完毕后直接返回
+        if (format === 'png' || format === 'svg') {
+          return
+        }
+      }
+
+      // 调用外部的 onExport 回调（如果有）
+      onExport?.(exportData)
+    }, [onExport])
+
+    // 保存图表到文件的核心函数
+    const saveDiagramToFile = useCallback((filename: string, format: ExportFormat) => {
+      if (!drawioRef.current || !isReady) {
+        console.warn('Draw.io editor not ready')
+        return
+      }
+
+      // 设置 resolver，在导出回调中处理
+      saveResolverRef.current = {
+        resolver: (exportData: string) => {
+          let href: string
+          let extension: string
+
+          if (format === 'png') {
+            // PNG 数据是 base64 data URL
+            if (exportData.startsWith('data:')) {
+              href = exportData
+            } else {
+              href = `data:image/png;base64,${exportData}`
+            }
+            extension = '.png'
+          } else {
+            // SVG 格式
+            if (exportData.startsWith('data:')) {
+              href = exportData
+            } else if (exportData.startsWith('<svg') || exportData.startsWith('<?xml')) {
+              // 原始 SVG 内容 - 创建 blob URL
+              const blob = new Blob([exportData], { type: 'image/svg+xml' })
+              href = URL.createObjectURL(blob)
+            } else {
+              // 假设是 base64 编码的 SVG
+              href = `data:image/svg+xml;base64,${exportData}`
+            }
+            extension = '.svg'
+          }
+
+          // 执行下载
+          const link = document.createElement('a')
+          link.href = href
+          link.download = `${filename}${extension}`
+          document.body.appendChild(link)
+          link.click()
+          document.body.removeChild(link)
+
+          // 延迟释放 blob URL
+          if (href.startsWith('blob:')) {
+            setTimeout(() => URL.revokeObjectURL(href), 100)
+          }
+        },
+        format,
+      }
+
+      // 触发导出 - 回调会在 handleExportCallback 中处理
+      drawioRef.current.exportDiagram({ format })
+    }, [isReady])
+
+    // Export as SVG
+    const exportAsSvg = useCallback(() => {
+      saveDiagramToFile(`diagram-${Date.now()}`, 'svg')
+    }, [saveDiagramToFile])
+
+    // Export as PNG
+    const exportAsPng = useCallback(() => {
+      saveDiagramToFile(`diagram-${Date.now()}`, 'png')
+    }, [saveDiagramToFile])
+
+    // Export as source (.drawio file - XML format)
+    const exportAsSource = useCallback(() => {
+      if (!data) return
+
+      const blob = new Blob([data], { type: 'application/xml' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `diagram-${Date.now()}.drawio`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(url)
+    }, [data])
+
+    // Get thumbnail as PNG data URL
+    const getThumbnail = useCallback((): Promise<string> => {
+      return new Promise((resolve) => {
+        if (!drawioRef.current || !isReady) {
+          resolve('')
+          return
+        }
+
+        // 设置超时，防止无限等待
+        const timeout = setTimeout(() => {
+          thumbnailResolverRef.current = null
+          resolve('')
+        }, 5000)
+
+        thumbnailResolverRef.current = (exportData: string) => {
+          clearTimeout(timeout)
+          // 确保返回的是 data URL 格式
+          if (exportData.startsWith('data:')) {
+            resolve(exportData)
+          } else {
+            resolve(`data:image/png;base64,${exportData}`)
+          }
+        }
+
+        // 触发 PNG 导出
+        drawioRef.current.exportDiagram({ format: 'png' })
+      })
+    }, [isReady])
+
+    // Expose methods via ref
+    useImperativeHandle(ref, () => ({
+      load: (xml: string) => {
+        if (drawioRef.current) {
+          drawioRef.current.load({ xml })
+        }
+      },
+      exportDiagram: (format: 'xmlsvg' | 'png' | 'svg' = 'xmlsvg') => {
+        if (drawioRef.current) {
+          drawioRef.current.exportDiagram({ format })
+        }
+      },
+      exportAsSvg,
+      exportAsPng,
+      exportAsSource,
+      showSourceCode: () => setShowCodePanel(true),
+      hideSourceCode: () => setShowCodePanel(false),
+      toggleSourceCode: () => setShowCodePanel(prev => !prev),
+      getThumbnail,
+    }), [exportAsSvg, exportAsPng, exportAsSource, getThumbnail])
+
+    // Handle drawio load event
+    const handleLoad = useCallback(() => {
+      setIsReady(true)
+    }, [])
+
+    // Handle autosave event - 自动监听数值变化
+    const handleAutoSave = useCallback((data: EventAutoSave) => {
+      if (data.xml) {
+        onChange?.(data.xml)
+      }
+    }, [onChange])
+
+    // Copy code handler
+    const handleCopyCode = useCallback(async () => {
+      try {
+        await navigator.clipboard.writeText(editedCode)
+        setCopied(true)
+        setTimeout(() => setCopied(false), 2000)
+      } catch (err) {
+        console.error('Failed to copy code:', err)
+      }
+    }, [editedCode])
+
+    // Handle code edit (for Monaco Editor)
+    const handleCodeChange = useCallback((value: string | undefined) => {
+      const newCode = value || ''
+      setEditedCode(newCode)
+      setHasChanges(newCode !== data)
+    }, [data])
+
+    // Apply code changes
+    const handleApplyCode = useCallback(() => {
+      if (editedCode.trim() && editedCode !== data) {
+        // Load the new XML into draw.io
+        if (drawioRef.current) {
+          drawioRef.current.load({ xml: editedCode })
+        }
+        // Notify parent of change
+        if (onChange) {
+          onChange(editedCode)
+        }
+        setHasChanges(false)
+      }
+    }, [editedCode, data, onChange])
+
+    // Reset code to original
+    const handleResetCode = useCallback(() => {
+      setEditedCode(data)
+      setHasChanges(false)
+    }, [data])
+
+    return (
+      <TooltipProvider>
+        <div className={cn('relative h-full w-full', className)}>
+          <DrawIoEmbed
+            ref={drawioRef}
+            xml={data}
+            baseUrl={DRAWIO_BASE_URL}
+            onLoad={handleLoad}
+            onAutoSave={handleAutoSave}
+            onExport={handleExportCallback}
+            autosave={true}
+
+            configuration={{
+              // 隐藏底部页面管理栏
+              css: `.geFooterContainer, .geTabContainer, .geTabbedDiagram { display: none !important; }
+              .geMenubarContainer {background:#fff !important; }`
+            }}
+            urlParameters={{
+              ui,
+              spin: true,
+              libraries: false,
+              saveAndExit: false,
+              noExitBtn: true,
+              noSaveBtn: true
+            }}
+
+          />
+          {!isReady && (
+            <div className="absolute inset-0 flex items-center justify-center bg-background/80">
+              <div className="text-center">
+                <div className="mb-2 h-8 w-8 animate-spin rounded-full border-2 border-primary border-r-transparent mx-auto" />
+                <p className="text-sm text-muted">正在加载 Draw.io...</p>
+              </div>
+            </div>
+          )}
+
+          {/* Code Panel */}
+          {showCodePanel && (
+            <div className="absolute bottom-4 right-4 z-10 w-96 max-h-[70%] flex flex-col border border-border bg-surface shadow-lg">
+              {/* Panel Header */}
+              <div className="flex items-center justify-between border-b border-border px-3 py-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium">Draw.io XML 源码</span>
+                  {hasChanges && (
+                    <span className="text-xs text-amber-500">• 未保存</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={handleCopyCode}
+                        className="h-7 w-7 p-0"
+                      >
+                        {copied ? (
+                          <Check className="h-3.5 w-3.5 text-green-500" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{copied ? '已复制' : '复制代码'}</TooltipContent>
+                  </Tooltip>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowCodePanel(false)}
+                    className="h-7 w-7 p-0"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+              {/* Code Editor */}
+              <div className="flex-1 min-h-0 overflow-hidden">
+                <Editor
+                  height="300px"
+                  defaultLanguage="xml"
+                  value={editedCode}
+                  onChange={handleCodeChange}
+                  theme="vs"
+                  options={{
+                    minimap: { enabled: false },
+                    fontSize: 13,
+                    lineNumbers: 'on',
+                    scrollBeyondLastLine: false,
+                    wordWrap: 'on',
+                    automaticLayout: true,
+                    tabSize: 2,
+                    padding: { top: 8, bottom: 8 },
+                    scrollbar: {
+                      verticalScrollbarSize: 8,
+                      horizontalScrollbarSize: 8,
+                    },
+                  }}
+                />
+              </div>
+              {/* Panel Footer */}
+              <div className="flex items-center justify-end gap-2 border-t border-border px-3 py-2">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleResetCode}
+                      disabled={!hasChanges}
+                      className="gap-1.5"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                      <span className="text-xs">重置</span>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>重置为原始代码</TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="default"
+                      size="sm"
+                      onClick={handleApplyCode}
+                      disabled={!hasChanges || !editedCode.trim()}
+                      className="gap-1.5"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      <span className="text-xs">应用</span>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>应用代码更改</TooltipContent>
+                </Tooltip>
+              </div>
+            </div>
+          )}
+        </div>
+      </TooltipProvider>
+    )
+  }
+)

@@ -1,12 +1,8 @@
-import { Sparkles } from 'lucide-react'
-
 export function AppHeader() {
   return (
     <header className="flex items-center justify-between px-8 py-4">
       <div className="flex items-center gap-2">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary">
-          <Sparkles className="h-4 w-4 text-surface" />
-        </div>
+        <img src="/logo.png" alt="言出画随" className="h-8 w-8 rounded-lg" />
         <span className="text-lg font-semibold text-primary">言出画随</span>
       </div>
 

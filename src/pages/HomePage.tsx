@@ -204,9 +204,7 @@ export function HomePage() {
           {/* Logo & Slogan */}
           <div className="mb-8 flex flex-col items-center">
             <div className="mb-4 flex items-center gap-3">
-              {/* <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary">
-                <Sparkles className="h-6 w-6 text-surface" />
-              </div> */}
+              <img src="/logo.png" alt="言出画随" className="h-12 w-12 rounded-xl" />
               <h1 className="text-3xl font-bold text-primary">图表工作台</h1>
             </div>
             <p className="text-muted">用中文描述流程、关系或结构，生成可编辑图表和高清结构图</p>
